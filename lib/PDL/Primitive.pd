@@ -510,6 +510,172 @@ loop(n) %{
 EOF
 );
 
+pp_def('attention',
+       HandleBad => 1,
+       Pars => 'q(dk,nq); k(dk,nk); v(dv,nk); [o] out(dv,nq)',
+       OtherPars => 'double scale; int causal',
+       OtherParsDefaults => { scale => 0, causal => 0 },
+       GenericTypes => $RF,
+       Doc => <<'EOD',
+=for ref
+
+Computes tiled scaled dot-product attention (FlashAttention-style) without
+materialising the C<(nk, nq)> attention score matrix.
+
+=for example
+
+  # Q: [dk, nq], K: [dk, nk], V: [dv, nk] -> out: [dv, nq]
+  my $out = attention($q, $k, $v);
+  my $causal_out = attention($q, $k, $v, 0, 1);  # causal mask, default scale
+
+For each query vector C<q(:, i)>, computes:
+
+  out(:, i) = sum_j softmax_j( (q(:, i) . k(:, j)) * scale ) * v(:, j)
+
+where C<scale> defaults to C<1 / sqrt(dk)> when C<scale <= 0>. When
+C<causal> is non-zero, key positions C<j > i> are masked out (skipping the
+upper triangle).
+
+Uses online-softmax rescaling over fixed-size key/value tiles so memory
+usage is C<O(1)> auxiliary space rather than C<O(nq * nk)>. Higher
+dimensions (such as heads and batches, including grouped-query attention)
+broadcast automatically. Integer inputs are promoted to C<double>.
+
+See also L</softmax>, L</matmult>.
+EOD
+       BadDoc => <<'EOB',
+If any element of a query vector C<q(:, i)> is bad, the corresponding output
+vector C<out(:, i)> is set bad. Key vectors containing bad elements are
+skipped when computing attention weights; if all keys for a query are bad,
+its output vector is set bad. Bad elements in value vectors propagate to the
+corresponding output feature.
+EOB
+       Code => <<'EOF',
+PDL_Indx bk = 32;
+PDL_Indx dk_sz = $SIZE(dk);
+PDL_Indx dv_sz = $SIZE(dv);
+PDL_Indx nk_sz = $SIZE(nk);
+PDL_Indx q_dki = PDL_REPRINCS($PDL(q))[0];
+PDL_Indx k_dki = PDL_REPRINCS($PDL(k))[0];
+PDL_Indx v_dvi = PDL_REPRINCS($PDL(v))[0];
+PDL_Indx o_dvi = PDL_REPRINCS($PDL(out))[0];
+$GENERIC() sc = ($COMP(scale) > 0)
+  ? ($GENERIC())$COMP(scale)
+  : (dk_sz > 0 ? ($GENERIC())(1.0 / sqrt((double)dk_sz)) : 1);
+
+loop(nq) %{
+  loop(dv) %{ $out() = 0; %}
+  PDL_IF_BAD(
+    char q_bad = 0;
+    loop(dk) %{ if ($ISBAD(q())) { q_bad = 1; break; } %}
+    if (q_bad) {
+      loop(dv) %{ $SETBAD(out()); %}
+      continue;
+    }
+  ,)
+  if (dk_sz == 0 || nk_sz == 0) {
+    PDL_IF_BAD(loop(dv) %{ $SETBAD(out()); %},)
+    continue;
+  }
+
+  $GENERIC() *qd_base = &($q(dk => 0));
+  $GENERIC() *od_base = &($out(dv => 0));
+  $GENERIC() m = 0;
+  $GENERIC() d = 0;
+  int have_val = 0;
+  PDL_Indx nk_limit = $COMP(causal)
+    ? (nq + 1 < nk_sz ? nq + 1 : nk_sz)
+    : nk_sz;
+
+  loop(nk=0:nk_limit:bk) %{
+    PDL_Indx nk_outer = nk;
+    PDL_Indx nk_end = nk_outer + bk;
+    if (nk_end > nk_limit) nk_end = nk_limit;
+
+    $GENERIC() tile_scores[32];
+    char tile_valid[32];
+    $GENERIC() tile_max = 0;
+    int tile_have = 0;
+
+    loop(nk=nk_outer:nk_end) %{
+      PDL_Indx idx = nk - nk_outer;
+      $GENERIC() *qd = qd_base;
+      $GENERIC() *kd = &($k(dk => 0));
+      $GENERIC() dot = 0;
+      PDL_IF_BAD(char k_bad = 0;,)
+      if (q_dki == 1 && k_dki == 1) {
+        for (PDL_Indx j = 0; j < dk_sz; j++) {
+          PDL_IF_BAD(if ($ISBADVAR(kd[j], k)) { k_bad = 1; break; },)
+          dot += qd[j] * kd[j];
+        }
+      } else {
+        for (PDL_Indx j = 0; j < dk_sz; j++) {
+          PDL_IF_BAD(if ($ISBADVAR(*kd, k)) { k_bad = 1; break; },)
+          dot += *qd * *kd;
+          qd += q_dki;
+          kd += k_dki;
+        }
+      }
+      PDL_IF_BAD(if (k_bad) { tile_valid[idx] = 0; continue; },)
+      $GENERIC() s = dot * sc;
+      tile_scores[idx] = s;
+      tile_valid[idx] = 1;
+      if (tile_have && s <= tile_max) continue;
+      tile_max = s;
+      tile_have = 1;
+    %}
+    if (!tile_have) continue;
+
+    $GENERIC() new_m = (!have_val || tile_max > m) ? tile_max : m;
+    if (have_val && new_m > m) {
+      $GENERIC() alpha = $TFDE(expf,exp,expl)(m - new_m);
+      d *= alpha;
+      loop(dv) %{
+        PDL_IF_BAD(if ($ISBAD(out())) continue;,)
+        $out() *= alpha;
+      %}
+    }
+    m = new_m;
+    have_val = 1;
+
+    loop(nk=nk_outer:nk_end) %{
+      PDL_Indx idx = nk - nk_outer;
+      if (!tile_valid[idx]) continue;
+      $GENERIC() w = $TFDE(expf,exp,expl)(tile_scores[idx] - m);
+      d += w;
+      $GENERIC() *vd = &($v(dv => 0));
+      $GENERIC() *od = od_base;
+      if (v_dvi == 1 && o_dvi == 1) {
+        for (PDL_Indx j = 0; j < dv_sz; j++) {
+          PDL_IF_BAD(if ($ISBADVAR(od[j], out)) continue;,)
+          PDL_IF_BAD(if ($ISBADVAR(vd[j], v)) { $SETBADVAR(od[j], out); continue; },)
+          od[j] += w * vd[j];
+        }
+      } else {
+        for (PDL_Indx j = 0; j < dv_sz; j++) {
+          PDL_IF_BAD(if ($ISBADVAR(*od, out)) { od += o_dvi; vd += v_dvi; continue; },)
+          PDL_IF_BAD(if ($ISBADVAR(*vd, v)) { $SETBADVAR(*od, out); od += o_dvi; vd += v_dvi; continue; },)
+          *od += w * *vd;
+          od += o_dvi;
+          vd += v_dvi;
+        }
+      }
+    %}
+  %}
+
+  if (!have_val) {
+    PDL_IF_BAD(loop(dv) %{ $SETBAD(out()); %},)
+    continue;
+  }
+  $GENERIC() inv_d = 1.0 / d;
+  loop(dv) %{
+    PDL_IF_BAD(if ($ISBAD(out())) continue;,)
+    $out() *= inv_d;
+  %}
+%}
+EOF
+);
+
 # this one was motivated by the need to compute
 # the circular mean efficiently
 # without it could not be done efficiently or without

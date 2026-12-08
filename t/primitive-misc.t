@@ -95,6 +95,71 @@ subtest softmax => sub {
   }
 };
 
+subtest attention => sub {
+  # Multi-tile (nk = 70 > bk = 32) with dk != dv across all real float types
+  my ($dk, $dv, $nq, $nk) = (8, 6, 5, 70);
+  my $sc = 1 / sqrt($dk);
+  for my $t (float, double, ldouble) {
+    my $tname = $t->ioname;
+    my $q = ((sequence($t, $dk, $nq) % 7) - 3) * 0.5;
+    my $k = ((sequence($t, $dk, $nk) % 11) - 5) * 0.4;
+    my $v = ((sequence($t, $dv, $nk) % 5) - 2) * 0.3;
+
+    my $scores = ($q x $k->transpose) * $sc;
+    my $ref = $scores->softmax x $v;
+    is_pdl attention($q, $k, $v), $ref, "$tname multi-tile attention (dk!=dv, nk=70)";
+
+    # Custom scale
+    my $ref_s = (($q x $k->transpose) * 0.5)->softmax x $v;
+    is_pdl attention($q, $k, $v, 0.5, 0), $ref_s, "$tname attention with custom scale";
+
+    # Causal mask (nq = nk = 40 > 32)
+    my $qc = ((sequence($t, $dk, 40) % 7) - 3) * 0.5;
+    my $kc = ((sequence($t, $dk, 40) % 11) - 5) * 0.4;
+    my $vc = ((sequence($t, $dv, 40) % 5) - 2) * 0.3;
+    my $cs = ($qc x $kc->transpose) * $sc;
+    my $mask = xvals(40, 40) > yvals(40, 40);
+    $cs->where($mask) .= -1e30;
+    my $ref_c = $cs->softmax x $vc;
+    is_pdl attention($qc, $kc, $vc, 0, 1), $ref_c, "$tname causal multi-tile attention";
+
+    # BAD handling: BAD query row, BAD key skipped, BAD value feature, all-BAD keys
+    my $qb = pdl($t, [[1, 0], [0, 1]])->setbadat(0, 1);
+    my $kb = pdl($t, [[1, 0], [0, 1], [1, 1]])->setbadat(1, 1);
+    my $vb = pdl($t, [[10, 20], [30, 40], [50, 60]])->setbadat(1, 2);
+    my $got_b = attention($qb, $kb, $vb);
+    # Query 0 attends to valid keys 0 and 2 (key 1 skipped); feature 1 is BAD from v(1,2)
+    my $k02 = $kb->dice_axis(1, [0, 2])->sever;
+    my $v02_f0 = $vb->slice('(0)')->dice_axis(0, [0, 2])->sever;
+    my $w0 = (($qb->slice(':,0') x $k02->transpose) * (1 / sqrt(2)))->softmax;
+    my $exp_q0_f0 = ($w0->squeeze * $v02_f0)->sum;
+    my $exp_b = pdl($t, [[$exp_q0_f0, 0], [0, 0]])->setbadat(1, 0)->setbadat(0, 1)->setbadat(1, 1);
+    is_pdl $got_b, $exp_b, "$tname attention BAD propagation (q, k, v)";
+
+    my $all_bad_k = pdl($t, '[BAD BAD; BAD BAD]');
+    my $exp_all_bad = pdl($t, '[BAD BAD; BAD BAD]');
+    is_pdl attention(pdl($t, [[1, 0], [0, 1]]), $all_bad_k, pdl($t, [[1, 2], [3, 4]])),
+      $exp_all_bad, "$tname attention all-BAD keys yields all-BAD output";
+
+    # Empty nk == 0 with BAD flag
+    my $empty_k = zeroes($t, 2, 0);
+    $empty_k->badflag(1);
+    is_pdl attention(pdl($t, [[1, 0]]), $empty_k, zeroes($t, 2, 0)),
+      pdl($t, '[[BAD BAD]]'), "$tname attention empty BAD keys yields BAD output";
+  }
+
+  # Multi-head 3D broadcasting (2 heads) + integer promotion
+  my $q3 = (sequence(double, 4, 3, 2) % 5) - 2;
+  my $k3 = (sequence(double, 4, 5, 2) % 7) - 3;
+  my $v3 = (sequence(double, 4, 5, 2) % 3) - 1;
+  my $ref3 = (($q3 x $k3->mv(0, 1)) * (1 / sqrt(4)))->softmax x $v3;
+  is_pdl attention($q3, $k3, $v3), $ref3, '3D multi-head broadcasting';
+
+  my $qi = long([[1, 2], [3, 4]]);
+  is_pdl attention($qi, $qi, $qi), attention(double($qi), double($qi), double($qi)),
+    'integer inputs promoted to double';
+};
+
 subtest glue => sub {
     my $x = xvals( 2, 2, 2 );
     my $y = yvals( 2, 2, 2 );
