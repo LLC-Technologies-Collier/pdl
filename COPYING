@@ -61,3 +61,53 @@
   INACCURATE OR LOSSES SUSTAINED BY YOU OR THIRD PARTIES OR A FAILURE OF
   THE PROGRAM TO OPERATE WITH ANY OTHER PROGRAMS), EVEN IF SUCH HOLDER
   OR OTHER PARTY HAS BEEN ADVISED OF THE POSSIBILITY OF SUCH DAMAGES.
+
+========================================================================
+BUNDLED THIRD-PARTY COMPONENTS
+========================================================================
+
+The following bundled source files carry their own upstream copyright
+and license notices in addition to the primary PDL terms above:
+
+1. xoshiro256+ (CC0-1.0)
+   Files: lib/PDL/Primitive-xoshiro256plus.c
+   Written in 2018 by David Blackman and Sebastiano Vigna (vigna@acm.org).
+   To the extent possible under law, the author has dedicated all copyright
+   and related and neighboring rights to this software to the public domain
+   worldwide. This software is distributed without any warranty.
+   See <http://creativecommons.org/publicdomain/zero/1.0/>.
+
+2. PBMPLUS / Graphics Gems image utilities (HPND)
+   Files: lib/PDL/ImageRGB/ppm_quant.c (Jef Poskanzer, 1989/1991)
+          lib/PDL/Image2D/rotate.c (Alan Paeth / Graphics Gems)
+   Permission to use, copy, modify, and distribute this software and its
+   documentation for any purpose and without fee is hereby granted,
+   provided that the above copyright notice appear in all copies and that
+   both that copyright notice and this permission notice appear in
+   supporting documentation. This software is provided "as is" without
+   express or implied warranty.
+
+3. Cephes Math Library routines
+   Files: lib/PDL/Math/j0.c, lib/PDL/Math/j1.c, lib/PDL/Math/jn.c,
+          lib/PDL/Math/mconf.h, lib/PDL/Math/mtherr.c, lib/PDL/Math/ndtri.c,
+          lib/PDL/Math/polevl.c, lib/PDL/Math/yn.c,
+          lib/PDL/MatrixOps/eigens.c
+   Copyright (C) Stephen L. Moshier. Redistributed with permission under
+   the terms documented in lib/PDL/Math/NOTES and the individual source
+   headers.
+
+4. Small Scientific Library (SSL) subset (MIT / Perl terms)
+   Files: lib/PDL/MatrixOps/README.ssl (and associated MatrixOps routines)
+   By Kenneth Geisshirt; redistributed with author permission under MIT /
+   PDL terms as documented in lib/PDL/MatrixOps/README.ssl.
+
+5. CFITSIO Rice compression routines
+   Files: lib/PDL/Compression/ricecomp.c
+   Written by Richard White at STScI and made available for use in
+   CFITSIO (copied from CFITSIO 4.5.0).
+
+6. Singleton / Olesen mixed-radix FFT
+   Files: lib/PDL/FFT/fftn.c, lib/PDL/FFT/fftn.h
+   Public domain / freely redistributable mixed-radix FFT implementation
+   by Richard Singleton and Mark Olesen; see file headers for full
+   attribution.
